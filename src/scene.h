@@ -49,6 +49,7 @@ struct EditorObject {
     float reflective = 0.0f;
     float transparency = 0.0f;
     float refractive_index = 1.0f;
+    std::string material_preset;
     float minimum = -1.0e6f;
     float maximum = 1.0e6f;
     bool closed = false;

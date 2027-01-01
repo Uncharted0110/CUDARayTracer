@@ -1,6 +1,7 @@
 #include "editor.h"
 
 #include "imgui.h"
+#include "materials.h"
 #include "obj_import.h"
 #include "scene.h"
 #include "../renderer.cuh"
@@ -33,6 +34,7 @@ std::vector<unsigned char> g_rgba;
 EditorScene g_scene;
 int g_selected = 0;
 bool g_dirty = true;
+bool g_unsaved = false;
 bool g_wantClose = false;
 bool g_draggingView = false;
 bool g_previewShown = false;
@@ -44,6 +46,7 @@ std::string g_status = "Ready";
 std::string g_scenePath;
 std::wstring g_scenePathW;
 std::wstring g_pendingExportPath;
+std::wstring g_windowTitle;
 
 std::wstring Utf8ToWide(const std::string& text) {
     if (text.empty()) {
@@ -198,12 +201,54 @@ bool SaveSceneTo(const std::wstring& path) {
     }
     g_scenePathW = path;
     g_scenePath = WideToUtf8(path);
+    g_unsaved = false;
     g_status = "Scene saved";
     return true;
 }
 
 void MarkDirty() {
     g_dirty = true;
+}
+
+void MarkUnsaved() {
+    g_unsaved = true;
+    MarkDirty();
+}
+
+std::string LowerAscii(const std::string& text) {
+    std::string out = text;
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+void SetLabeledControlWidth(const char* label) {
+    const char* hidden = std::strstr(label, "##");
+    const std::string shown = hidden ? std::string(label, hidden) : std::string(label);
+    float width = ImGui::GetContentRegionAvail().x;
+    if (!shown.empty()) {
+        width -= ImGui::CalcTextSize(shown.c_str()).x + ImGui::GetStyle().ItemInnerSpacing.x;
+    }
+    ImGui::SetNextItemWidth(std::max(48.0f, width));
+}
+
+bool MaterialMatchesFilter(const MaterialPreset& preset, int filter) {
+    switch (filter) {
+    case 1: return preset.from_phong;
+    case 2: return preset.from_ior;
+    case 3: return preset.kind == MaterialKind::Metal;
+    case 4: return preset.kind == MaterialKind::Plastic;
+    case 5: return preset.kind == MaterialKind::Rubber;
+    case 6: return preset.kind == MaterialKind::Glass;
+    case 7: return preset.kind == MaterialKind::Gem;
+    case 8: return preset.kind == MaterialKind::Liquid;
+    case 9: return preset.kind == MaterialKind::Gas;
+    case 10: return preset.kind == MaterialKind::Opaque;
+    default: return true;
+    }
 }
 
 std::string FileStem(const std::string& path) {
@@ -214,6 +259,29 @@ std::string FileStem(const std::string& path) {
         name = name.substr(0, dot);
     }
     return name.empty() ? "Mesh" : name;
+}
+
+std::string SceneDisplayName() {
+    if (!g_scenePath.empty()) {
+        return FileStem(g_scenePath);
+    }
+    return "Untitled";
+}
+
+void UpdateWindowTitle() {
+    if (!g_hwnd) {
+        return;
+    }
+    std::string title = SceneDisplayName();
+    if (g_unsaved) {
+        title += "*";
+    }
+    title += " - CUDA Ray Tracer Editor";
+    const std::wstring wide = Utf8ToWide(title);
+    if (wide != g_windowTitle) {
+        g_windowTitle = wide;
+        ::SetWindowTextW(g_hwnd, g_windowTitle.c_str());
+    }
 }
 
 void FitImportedMesh(EditorObject& object) {
@@ -275,7 +343,7 @@ bool ImportObjFromDialog() {
         g_scene.objects.push_back(object);
     }
     g_selected = firstIndex;
-    MarkDirty();
+    MarkUnsaved();
     g_status = "Imported " + stem + " (" + std::to_string(groups.size()) + " mesh group" + (groups.size() == 1 ? "" : "s") + ")";
     return true;
 }
@@ -290,68 +358,176 @@ void ClampSelection() {
     }
 }
 
+bool SaveCurrentScene() {
+    if (g_scenePathW.empty()) {
+        std::wstring path;
+        if (!BrowseFile(true, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
+            return false;
+        }
+        return SaveSceneTo(path);
+    }
+    return SaveSceneTo(g_scenePathW);
+}
+
+bool ConfirmDiscardChanges() {
+    if (!g_unsaved) {
+        return true;
+    }
+    const int result = MessageBoxW(
+        g_hwnd,
+        L"The scene has unsaved changes. Save them before continuing?",
+        L"Unsaved Changes",
+        MB_YESNOCANCEL | MB_ICONWARNING);
+    if (result == IDCANCEL) {
+        return false;
+    }
+    if (result == IDYES) {
+        return SaveCurrentScene();
+    }
+    return true;
+}
+
+void NewScene() {
+    if (!ConfirmDiscardChanges()) {
+        return;
+    }
+    ResetEmptyScene(g_scene);
+    g_selected = 0;
+    g_scenePath.clear();
+    g_scenePathW.clear();
+    g_unsaved = false;
+    MarkDirty();
+    g_status = "New scene";
+}
+
+void OpenScene() {
+    if (!ConfirmDiscardChanges()) {
+        return;
+    }
+    std::wstring path;
+    if (!BrowseFile(false, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
+        return;
+    }
+    std::string error;
+    if (LoadSceneFile(g_scene, WideToUtf8(path), error)) {
+        g_scenePathW = path;
+        g_scenePath = WideToUtf8(path);
+        g_selected = g_scene.objects.empty() ? -1 : 0;
+        g_unsaved = false;
+        MarkDirty();
+        g_status = "Scene loaded";
+    }
+    else {
+        g_status = error;
+    }
+}
+
+void SaveSceneAs() {
+    std::wstring path;
+    if (BrowseFile(true, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
+        SaveSceneTo(path);
+    }
+}
+
+void ResetSampleScene() {
+    if (!ConfirmDiscardChanges()) {
+        return;
+    }
+    ResetDefaultScene(g_scene);
+    g_selected = 3;
+    g_scenePath.clear();
+    g_scenePathW.clear();
+    g_unsaved = false;
+    MarkDirty();
+    g_status = "Sample scene restored";
+}
+
+void ExportPpm() {
+    std::wstring path;
+    if (BrowseFile(true, L"PPM Image (*.ppm)\0*.ppm\0All Files\0*.*\0", L"ppm", path)) {
+        g_pendingExportPath = path;
+    }
+}
+
+void AddObject(EditorShapeType type) {
+    g_scene.objects.push_back(MakeDefaultObject(type, static_cast<int>(g_scene.objects.size()) + 1));
+    g_selected = static_cast<int>(g_scene.objects.size()) - 1;
+    MarkUnsaved();
+}
+
+void DuplicateSelected() {
+    if (g_selected < 0 || g_selected >= static_cast<int>(g_scene.objects.size())) {
+        return;
+    }
+    EditorObject copy = g_scene.objects[g_selected];
+    copy.name += " Copy";
+    g_scene.objects.push_back(copy);
+    g_selected = static_cast<int>(g_scene.objects.size()) - 1;
+    MarkUnsaved();
+}
+
+void DeleteSelected() {
+    if (g_selected < 0 || g_selected >= static_cast<int>(g_scene.objects.size())) {
+        return;
+    }
+    g_scene.objects.erase(g_scene.objects.begin() + g_selected);
+    ClampSelection();
+    MarkUnsaved();
+}
+
+void FrameSelected() {
+    if (g_selected < 0 || g_selected >= static_cast<int>(g_scene.objects.size())) {
+        return;
+    }
+    const EditorObject& object = g_scene.objects[g_selected];
+    g_scene.camera.target[0] = object.position[0];
+    g_scene.camera.target[1] = object.position[1];
+    g_scene.camera.target[2] = object.position[2];
+    MarkUnsaved();
+    g_status = "Framed " + object.name;
+}
+
 void DrawMenuBar() {
     if (!ImGui::BeginMainMenuBar()) {
         return;
     }
     if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("New")) {
-            ResetEmptyScene(g_scene);
-            g_selected = 0;
-            g_scenePath.clear();
-            g_scenePathW.clear();
-            MarkDirty();
+        if (ImGui::MenuItem("New", "Ctrl+N")) {
+            NewScene();
         }
-        if (ImGui::MenuItem("Open...")) {
-            std::wstring path;
-            if (BrowseFile(false, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
-                std::string error;
-                if (LoadSceneFile(g_scene, WideToUtf8(path), error)) {
-                    g_scenePathW = path;
-                    g_scenePath = WideToUtf8(path);
-                    g_selected = 0;
-                    MarkDirty();
-                    g_status = "Scene loaded";
-                }
-                else {
-                    g_status = error;
-                }
-            }
+        if (ImGui::MenuItem("Open...", "Ctrl+O")) {
+            OpenScene();
         }
         if (ImGui::MenuItem("Save", "Ctrl+S")) {
-            if (g_scenePathW.empty()) {
-                std::wstring path;
-                if (BrowseFile(true, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
-                    SaveSceneTo(path);
-                }
-            }
-            else {
-                SaveSceneTo(g_scenePathW);
-            }
+            SaveCurrentScene();
         }
-        if (ImGui::MenuItem("Save As...")) {
-            std::wstring path;
-            if (BrowseFile(true, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
-                SaveSceneTo(path);
-            }
+        if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) {
+            SaveSceneAs();
         }
-        if (ImGui::MenuItem("Import OBJ...")) {
+        if (ImGui::MenuItem("Import OBJ...", "Ctrl+I")) {
             ImportObjFromDialog();
         }
-        if (ImGui::MenuItem("Export PPM...")) {
-            std::wstring path;
-            if (BrowseFile(true, L"PPM Image (*.ppm)\0*.ppm\0All Files\0*.*\0", L"ppm", path)) {
-                g_pendingExportPath = path;
-            }
+        if (ImGui::MenuItem("Export PPM...", "Ctrl+E")) {
+            ExportPpm();
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Reset Sample Scene")) {
-            ResetDefaultScene(g_scene);
-            g_selected = 3;
-            MarkDirty();
+            ResetSampleScene();
         }
-        if (ImGui::MenuItem("Exit")) {
-            g_wantClose = true;
+        if (ImGui::MenuItem("Exit", "Alt+F4")) {
+            EditorRequestClose();
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, g_selected >= 0)) {
+            DuplicateSelected();
+        }
+        if (ImGui::MenuItem("Delete", "Del", false, g_selected >= 0)) {
+            DeleteSelected();
+        }
+        if (ImGui::MenuItem("Frame Selected", "F", false, g_selected >= 0)) {
+            FrameSelected();
         }
         ImGui::EndMenu();
     }
@@ -363,55 +539,60 @@ void DrawHierarchy(const ImVec2& pos, const ImVec2& size) {
     ImGui::SetNextWindowSize(size);
     ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
 
-    if (ImGui::Button("Sphere")) {
-        g_scene.objects.push_back(MakeDefaultObject(EditorShapeType::Sphere, static_cast<int>(g_scene.objects.size()) + 1));
-        g_selected = static_cast<int>(g_scene.objects.size()) - 1;
-        MarkDirty();
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float half = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+    if (ImGui::Button("Sphere", ImVec2(half, 0.0f))) {
+        AddObject(EditorShapeType::Sphere);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Plane")) {
-        g_scene.objects.push_back(MakeDefaultObject(EditorShapeType::Plane, static_cast<int>(g_scene.objects.size()) + 1));
-        g_selected = static_cast<int>(g_scene.objects.size()) - 1;
-        MarkDirty();
+    if (ImGui::Button("Plane", ImVec2(half, 0.0f))) {
+        AddObject(EditorShapeType::Plane);
     }
-    if (ImGui::Button("Cube")) {
-        g_scene.objects.push_back(MakeDefaultObject(EditorShapeType::Cube, static_cast<int>(g_scene.objects.size()) + 1));
-        g_selected = static_cast<int>(g_scene.objects.size()) - 1;
-        MarkDirty();
+    if (ImGui::Button("Cube", ImVec2(half, 0.0f))) {
+        AddObject(EditorShapeType::Cube);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cylinder")) {
-        g_scene.objects.push_back(MakeDefaultObject(EditorShapeType::Cylinder, static_cast<int>(g_scene.objects.size()) + 1));
-        g_selected = static_cast<int>(g_scene.objects.size()) - 1;
-        MarkDirty();
+    if (ImGui::Button("Cylinder", ImVec2(half, 0.0f))) {
+        AddObject(EditorShapeType::Cylinder);
     }
-    if (ImGui::Button("Import OBJ")) {
+    if (ImGui::Button("Import OBJ", ImVec2(-1.0f, 0.0f))) {
         ImportObjFromDialog();
     }
 
-    if (ImGui::Button("Duplicate") && g_selected >= 0) {
-        EditorObject copy = g_scene.objects[g_selected];
-        copy.name += " Copy";
-        g_scene.objects.push_back(copy);
-        g_selected = static_cast<int>(g_scene.objects.size()) - 1;
-        MarkDirty();
+    ImGui::BeginDisabled(g_selected < 0);
+    if (ImGui::Button("Duplicate", ImVec2(half, 0.0f))) {
+        DuplicateSelected();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Delete") && g_selected >= 0) {
-        g_scene.objects.erase(g_scene.objects.begin() + g_selected);
-        ClampSelection();
-        MarkDirty();
+    if (ImGui::Button("Delete", ImVec2(half, 0.0f))) {
+        DeleteSelected();
     }
+    ImGui::EndDisabled();
 
     ImGui::Separator();
+    ImGui::BeginChild("object_list", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
     for (int i = 0; i < static_cast<int>(g_scene.objects.size()); ++i) {
         const EditorObject& object = g_scene.objects[i];
-        const std::string label = object.name + "  [" + ShapeTypeName(object.type) + "]##obj" + std::to_string(i);
+        ImGui::PushID(i);
+        const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+        const std::string label = "      " + object.name + "   " + ShapeTypeName(object.type);
         if (ImGui::Selectable(label.c_str(), g_selected == i)) {
             g_selected = i;
             MarkDirty();
         }
+        const ImU32 swatch = IM_COL32(
+            static_cast<int>(object.color[0] * 255.0f + 0.5f),
+            static_cast<int>(object.color[1] * 255.0f + 0.5f),
+            static_cast<int>(object.color[2] * 255.0f + 0.5f),
+            255);
+        ImGui::GetWindowDrawList()->AddRectFilled(
+            ImVec2(rowMin.x + 6.0f, rowMin.y + 4.0f),
+            ImVec2(rowMin.x + 18.0f, rowMin.y + 16.0f),
+            swatch,
+            2.0f);
+        ImGui::PopID();
     }
+    ImGui::EndChild();
     ImGui::End();
 }
 
@@ -424,109 +605,210 @@ void DrawInspector(const ImVec2& pos, const ImVec2& size) {
     ImGui::PushID("object");
     if (g_selected >= 0) {
         EditorObject& object = g_scene.objects[g_selected];
-        char nameBuf[128];
-        std::snprintf(nameBuf, sizeof(nameBuf), "%s", object.name.c_str());
-        if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf))) {
-            object.name = nameBuf;
+        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (ImGui::CollapsingHeader("Object")) {
+            char nameBuf[128];
+            std::snprintf(nameBuf, sizeof(nameBuf), "%s", object.name.c_str());
+            if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf))) {
+                object.name = nameBuf;
+                MarkUnsaved();
+            }
+
+            if (object.type == EditorShapeType::Mesh) {
+                ImGui::BeginDisabled();
+                ImGui::TextUnformatted("Type");
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Mesh");
+                ImGui::EndDisabled();
+                ImGui::Text("Triangles: %d", static_cast<int>(object.triangles.size()));
+                if (!object.mesh_source.empty()) {
+                    ImGui::TextWrapped("Source: %s", object.mesh_source.c_str());
+                }
+            }
+            else {
+                int type = static_cast<int>(object.type);
+                const char* types[] = { "Sphere", "Plane", "Cube", "Cylinder" };
+                if (ImGui::Combo("Type", &type, types, 4)) {
+                    object.type = static_cast<EditorShapeType>(type);
+                    MarkUnsaved();
+                }
+            }
+            if (ImGui::DragFloat3("Position", object.position, 0.05f)) MarkUnsaved();
+            if (ImGui::DragFloat3("Rotation", object.rotation_deg, 0.5f)) MarkUnsaved();
+            if (ImGui::DragFloat3("Scale", object.scale, 0.05f)) MarkUnsaved();
+            if (object.type == EditorShapeType::Cylinder) {
+                if (ImGui::DragFloat("Min Y", &object.minimum, 0.05f)) MarkUnsaved();
+                if (ImGui::DragFloat("Max Y", &object.maximum, 0.05f)) MarkUnsaved();
+                if (ImGui::Checkbox("Closed", &object.closed)) MarkUnsaved();
+            }
         }
 
-        int type = static_cast<int>(object.type);
-        const char* types[] = { "Sphere", "Plane", "Cube", "Cylinder", "Mesh" };
-        if (ImGui::Combo("Type", &type, types, 5)) {
-            object.type = static_cast<EditorShapeType>(type);
-            MarkDirty();
-        }
-        if (object.type == EditorShapeType::Mesh) {
-            ImGui::Text("Triangles: %d", static_cast<int>(object.triangles.size()));
-            if (!object.mesh_source.empty()) {
-                ImGui::TextWrapped("Source: %s", object.mesh_source.c_str());
-            }
-        }
-        if (ImGui::DragFloat3("Position", object.position, 0.05f)) MarkDirty();
-        if (ImGui::DragFloat3("Rotation", object.rotation_deg, 0.5f)) MarkDirty();
-        if (ImGui::DragFloat3("Scale", object.scale, 0.05f)) MarkDirty();
-        if (ImGui::ColorEdit3("Color", object.color)) MarkDirty();
-        int pattern = static_cast<int>(object.pattern);
-        const char* patterns[] = {
-            "None", "Stripe", "Gradient", "Ring", "Checkered",
-            "Radial Gradient", "Checkered Stripes", "Test"
-        };
-        if (ImGui::Combo("Pattern", &pattern, patterns, 8)) {
-            object.pattern = static_cast<EditorPatternType>(pattern);
-            MarkDirty();
-        }
-        if (object.pattern != EditorPatternType::None && object.pattern != EditorPatternType::Test) {
-            if (ImGui::ColorEdit3("Color B", object.pattern_color)) MarkDirty();
-            if (object.pattern == EditorPatternType::CheckeredStripes) {
-                if (ImGui::ColorEdit3("Stripe 2 A", object.pattern_color2)) MarkDirty();
-                if (ImGui::ColorEdit3("Stripe 2 B", object.pattern_color3)) MarkDirty();
-            }
-            if (ImGui::DragFloat3("Pattern Scale", object.pattern_scale, 0.01f, 0.01f, 20.0f)) MarkDirty();
-            if (ImGui::DragFloat3("Pattern Rotate", object.pattern_rotation_deg, 0.5f)) MarkDirty();
-            if (object.pattern == EditorPatternType::Ring || object.pattern == EditorPatternType::RadialGradient) {
-                const char* axes[] = { "XY", "YZ", "XZ" };
-                int axesIndex = object.pattern_axes - 1;
-                if (axesIndex < 0 || axesIndex > 2) {
-                    axesIndex = 0;
+        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (ImGui::CollapsingHeader("Material")) {
+            bool materialApplied = false;
+            auto MarkCustomMaterial = [&object, &materialApplied]() {
+                if (materialApplied) {
+                    return;
                 }
-                if (ImGui::Combo("Ring Axes", &axesIndex, axes, 3)) {
-                    object.pattern_axes = axesIndex + 1;
-                    MarkDirty();
+                object.material_preset = "Custom";
+                MarkUnsaved();
+            };
+
+            static char materialFilter[64] = "";
+            static int materialKind = 0;
+            const char* kindFilters[] = {
+                "All", "OpenGL", "IOR", "Metal", "Plastic", "Rubber", "Glass", "Gem", "Liquid", "Gas", "Opaque"
+            };
+            ImGui::PushID("materialPicker");
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint("##materialFilter", "Search materials", materialFilter, sizeof(materialFilter));
+            SetLabeledControlWidth("Kind");
+            ImGui::Combo("Kind", &materialKind, kindFilters, IM_ARRAYSIZE(kindFilters));
+
+            std::vector<int> visible;
+            const std::string filter = LowerAscii(materialFilter);
+            const std::vector<MaterialPreset>& library = MaterialLibrary();
+            visible.reserve(library.size());
+            for (int i = 0; i < static_cast<int>(library.size()); ++i) {
+                const MaterialPreset& preset = library[i];
+                if (!filter.empty() && LowerAscii(preset.name).find(filter) == std::string::npos) {
+                    continue;
+                }
+                if (!MaterialMatchesFilter(preset, materialKind)) {
+                    continue;
+                }
+                visible.push_back(i);
+            }
+
+            const char* preview = object.material_preset.empty() ? "Custom" : object.material_preset.c_str();
+            SetLabeledControlWidth("Preset");
+            if (ImGui::BeginCombo("Preset", preview, ImGuiComboFlags_HeightLarge)) {
+                const bool customSelected = object.material_preset.empty() || object.material_preset == "Custom";
+                if (ImGui::Selectable("Custom", customSelected)) {
+                    object.material_preset = "Custom";
+                    MarkUnsaved();
+                    ImGui::CloseCurrentPopup();
+                }
+                if (customSelected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+
+                for (int presetIndex : visible) {
+                    const MaterialPreset& preset = library[presetIndex];
+                    ImGui::PushID(presetIndex);
+                    const bool selected = object.material_preset == preset.name;
+                    if (ImGui::Selectable(preset.name.c_str(), selected)) {
+                        ApplyMaterialPreset(object, preset);
+                        materialApplied = true;
+                        MarkUnsaved();
+                        ImGui::CloseCurrentPopup();
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::BeginTooltip();
+                        ImGui::Text("%s", MaterialKindName(preset.kind));
+                        if (preset.from_phong && preset.from_ior) {
+                            ImGui::TextUnformatted("OpenGL Phong + IOR");
+                        }
+                        else if (preset.from_phong) {
+                            ImGui::TextUnformatted("OpenGL / VRML Phong");
+                        }
+                        else {
+                            ImGui::TextUnformatted("Pixel and Poly IOR");
+                        }
+                        if (preset.ior_max > preset.refractive_index) {
+                            ImGui::Text("IOR %.3f - %.3f", preset.refractive_index, preset.ior_max);
+                        }
+                        else {
+                            ImGui::Text("IOR %.3f", preset.refractive_index);
+                        }
+                        ImGui::EndTooltip();
+                    }
+                    if (selected) {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Choose a combined OpenGL Phong and IOR material. Applying a preset replaces the current pattern.");
+            ImGui::PopID();
+
+            if (ImGui::ColorEdit3("Color", object.color)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("Ambient", &object.ambient, 0.0f, 1.0f)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("Diffuse", &object.diffuse, 0.0f, 1.0f)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("Specular", &object.specular, 0.0f, 1.0f)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("Shininess", &object.shininess, 1.0f, 500.0f)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("Reflective", &object.reflective, 0.0f, 1.0f)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("Transparency", &object.transparency, 0.0f, 1.0f)) MarkCustomMaterial();
+            if (ImGui::SliderFloat("IOR", &object.refractive_index, 0.05f, 4.50f)) MarkCustomMaterial();
+            ImGui::SetItemTooltip("Index of refraction. Metals such as gold and silver can be below 1.");
+        }
+
+        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (ImGui::CollapsingHeader("Pattern")) {
+            ImGui::PushID("patternControls");
+            int pattern = static_cast<int>(object.pattern);
+            const char* patterns[] = {
+                "None", "Stripe", "Gradient", "Ring", "Checkered",
+                "Radial Gradient", "Checkered Stripes", "Test"
+            };
+            SetLabeledControlWidth("Pattern Type");
+            if (ImGui::Combo("Pattern Type", &pattern, patterns, IM_ARRAYSIZE(patterns))) {
+                object.pattern = static_cast<EditorPatternType>(pattern);
+                MarkUnsaved();
+            }
+            if (object.pattern != EditorPatternType::None && object.pattern != EditorPatternType::Test) {
+                if (ImGui::ColorEdit3("Color B", object.pattern_color)) MarkUnsaved();
+                if (object.pattern == EditorPatternType::CheckeredStripes) {
+                    if (ImGui::ColorEdit3("Stripe 2 A", object.pattern_color2)) MarkUnsaved();
+                    if (ImGui::ColorEdit3("Stripe 2 B", object.pattern_color3)) MarkUnsaved();
+                }
+                if (ImGui::DragFloat3("Pattern Scale", object.pattern_scale, 0.01f, 0.01f, 20.0f)) MarkUnsaved();
+                if (ImGui::DragFloat3("Pattern Rotate", object.pattern_rotation_deg, 0.5f)) MarkUnsaved();
+                if (object.pattern == EditorPatternType::Ring || object.pattern == EditorPatternType::RadialGradient) {
+                    const char* axes[] = { "XY", "YZ", "XZ" };
+                    int axesIndex = object.pattern_axes - 1;
+                    if (axesIndex < 0 || axesIndex > 2) {
+                        axesIndex = 0;
+                    }
+                    if (ImGui::Combo("Ring Axes", &axesIndex, axes, 3)) {
+                        object.pattern_axes = axesIndex + 1;
+                        MarkUnsaved();
+                    }
                 }
             }
-        }
-        if (ImGui::SliderFloat("Ambient", &object.ambient, 0.0f, 1.0f)) MarkDirty();
-        if (ImGui::SliderFloat("Diffuse", &object.diffuse, 0.0f, 1.0f)) MarkDirty();
-        if (ImGui::SliderFloat("Specular", &object.specular, 0.0f, 1.0f)) MarkDirty();
-        if (ImGui::SliderFloat("Shininess", &object.shininess, 1.0f, 500.0f)) MarkDirty();
-        if (ImGui::SliderFloat("Reflective", &object.reflective, 0.0f, 1.0f)) MarkDirty();
-        if (ImGui::SliderFloat("Transparency", &object.transparency, 0.0f, 1.0f)) MarkDirty();
-        if (ImGui::SliderFloat("Refractive Index", &object.refractive_index, 1.0f, 3.0f)) MarkDirty();
-        if (ImGui::Button("Glass")) {
-            object.transparency = 1.0f;
-            object.refractive_index = 1.5f;
-            object.reflective = 0.1f;
-            object.diffuse = 0.1f;
-            object.ambient = 0.0f;
-            object.specular = 0.9f;
-            object.shininess = 300.0f;
-            MarkDirty();
-        }
-        if (object.type == EditorShapeType::Cylinder) {
-            if (ImGui::DragFloat("Min Y", &object.minimum, 0.05f)) MarkDirty();
-            if (ImGui::DragFloat("Max Y", &object.maximum, 0.05f)) MarkDirty();
-            if (ImGui::Checkbox("Closed", &object.closed)) MarkDirty();
+            ImGui::PopID();
         }
     }
     else {
-        ImGui::TextUnformatted("No object selected.");
+        ImGui::TextDisabled("No object selected.");
     }
     ImGui::PopID();
 
-    ImGui::Separator();
     ImGui::PushID("camera");
-    ImGui::TextUnformatted("Camera");
-    if (ImGui::DragFloat3("Target", g_scene.camera.target, 0.05f)) MarkDirty();
-    if (ImGui::SliderFloat("Distance", &g_scene.camera.distance, 0.5f, 80.0f)) MarkDirty();
-    if (ImGui::SliderFloat("FOV", &g_scene.camera.fov_degrees, 20.0f, 120.0f)) MarkDirty();
+    if (ImGui::CollapsingHeader("Camera")) {
+        if (ImGui::DragFloat3("Target", g_scene.camera.target, 0.05f)) MarkUnsaved();
+        if (ImGui::SliderFloat("Distance", &g_scene.camera.distance, 0.5f, 80.0f)) MarkUnsaved();
+        if (ImGui::SliderFloat("FOV", &g_scene.camera.fov_degrees, 20.0f, 120.0f)) MarkUnsaved();
+    }
     ImGui::PopID();
 
-    ImGui::Separator();
     ImGui::PushID("light");
-    ImGui::TextUnformatted("Light");
-    if (ImGui::DragFloat3("Position", g_scene.light_position, 0.1f)) MarkDirty();
-    if (ImGui::ColorEdit3("Intensity", g_scene.light_intensity)) MarkDirty();
+    if (ImGui::CollapsingHeader("Light")) {
+        if (ImGui::DragFloat3("Position", g_scene.light_position, 0.1f)) MarkUnsaved();
+        if (ImGui::ColorEdit3("Intensity", g_scene.light_intensity)) MarkUnsaved();
+    }
     ImGui::PopID();
 
-    ImGui::Separator();
     ImGui::PushID("render");
-    ImGui::TextUnformatted("Render");
-    if (ImGui::ColorEdit3("Background", g_scene.background)) MarkDirty();
-    int resolution[2] = { g_scene.width, g_scene.height };
-    if (ImGui::InputInt2("Resolution", resolution)) {
-        g_scene.width = std::max(64, std::min(resolution[0], 1920));
-        g_scene.height = std::max(64, std::min(resolution[1], 1080));
-        MarkDirty();
+    if (ImGui::CollapsingHeader("Render")) {
+        if (ImGui::ColorEdit3("Background", g_scene.background)) MarkUnsaved();
+        int resolution[2] = { g_scene.width, g_scene.height };
+        if (ImGui::InputInt2("Resolution", resolution)) {
+            g_scene.width = std::max(64, std::min(resolution[0], 1920));
+            g_scene.height = std::max(64, std::min(resolution[1], 1080));
+            MarkUnsaved();
+        }
     }
     ImGui::PopID();
     ImGui::End();
@@ -564,7 +846,7 @@ void HandleViewportInput(const ImVec2& imageMin, const ImVec2& imageMax) {
     if (hovered && io.MouseWheel != 0.0f) {
         g_scene.camera.distance *= (io.MouseWheel > 0.0f) ? 0.9f : 1.1f;
         g_scene.camera.distance = std::max(0.4f, std::min(g_scene.camera.distance, 80.0f));
-        MarkDirty();
+        MarkUnsaved();
     }
 
     if (ImGui::IsItemActivated() && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
@@ -591,7 +873,7 @@ void HandleViewportInput(const ImVec2& imageMin, const ImVec2& imageMax) {
         g_scene.camera.pitch -= io.MouseDelta.y * 0.005f;
         const float limit = 1.553343f;
         g_scene.camera.pitch = std::max(-limit, std::min(g_scene.camera.pitch, limit));
-        MarkDirty();
+        MarkUnsaved();
     }
     if (pan && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
         float right[3], up[3], forward[3];
@@ -601,7 +883,7 @@ void HandleViewportInput(const ImVec2& imageMin, const ImVec2& imageMax) {
             g_scene.camera.target[i] -= right[i] * io.MouseDelta.x * scale;
             g_scene.camera.target[i] += up[i] * io.MouseDelta.y * scale;
         }
-        MarkDirty();
+        MarkUnsaved();
     }
 
     if (g_viewportPress && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
@@ -625,6 +907,7 @@ void HandleViewportInput(const ImVec2& imageMin, const ImVec2& imageMax) {
 void DrawViewport(const ImVec2& pos, const ImVec2& size) {
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.035f, 0.038f, 0.048f, 1.0f));
     ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -647,11 +930,21 @@ void DrawViewport(const ImVec2& pos, const ImVec2& size) {
         ImGui::InvisibleButton("viewport_input", ImVec2(imageMax.x - imageMin.x, imageMax.y - imageMin.y),
             ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
         HandleViewportInput(imageMin, imageMax);
+
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImU32 hintColor = IM_COL32(210, 220, 235, 170);
+        const ImU32 badgeColor = IM_COL32(38, 140, 255, 220);
+        drawList->AddText(ImVec2(imageMin.x + 10.0f, imageMax.y - 24.0f), hintColor, "Click select   Drag orbit   Right/middle pan   Wheel zoom");
+        if (g_previewShown) {
+            drawList->AddRectFilled(ImVec2(imageMin.x + 10.0f, imageMin.y + 10.0f), ImVec2(imageMin.x + 78.0f, imageMin.y + 30.0f), badgeColor, 4.0f);
+            drawList->AddText(ImVec2(imageMin.x + 18.0f, imageMin.y + 13.0f), IM_COL32(255, 255, 255, 255), "Preview");
+        }
     }
     else {
         ImGui::TextUnformatted("Waiting for first render...");
     }
     ImGui::End();
+    ImGui::PopStyleColor();
 }
 
 void DrawStatusBar(const ImVec2& pos, const ImVec2& size) {
@@ -661,12 +954,32 @@ void DrawStatusBar(const ImVec2& pos, const ImVec2& size) {
     const char* selectedName = (g_selected >= 0 && g_selected < static_cast<int>(g_scene.objects.size()))
         ? g_scene.objects[g_selected].name.c_str()
         : "None";
-    ImGui::Text("Objects: %d   Selected: %s   Render: %.1f ms   %s   %s",
-        static_cast<int>(g_scene.objects.size()),
-        selectedName,
-        g_lastRenderMs,
-        g_dirty ? "Dirty" : "Up to date",
-        g_status.c_str());
+    ImGui::Text("Objects  %d", static_cast<int>(g_scene.objects.size()));
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::Text("Selected  %s", selectedName);
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::Text("Render  %.1f ms", g_lastRenderMs);
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(g_previewShown ? "Preview" : "Full");
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    if (g_unsaved) {
+        ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.28f, 1.0f), "Unsaved");
+    }
+    else {
+        ImGui::TextDisabled("Saved");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(g_status.c_str());
     ImGui::End();
 }
 }
@@ -677,11 +990,13 @@ bool EditorInit(ID3D11Device* device, ID3D11DeviceContext* context, HWND hwnd) {
     g_hwnd = hwnd;
     ResetDefaultScene(g_scene);
     g_selected = 3;
+    g_unsaved = false;
     if (!RendererInit()) {
         MessageBoxA(hwnd, RendererLastError(), "CUDA init failed", MB_ICONERROR);
         return false;
     }
     g_dirty = true;
+    UpdateWindowTitle();
     return true;
 }
 
@@ -699,6 +1014,8 @@ void EditorDraw() {
         g_draggingView = false;
         MarkDirty();
     }
+
+    UpdateWindowTitle();
 
     // Rebuild the viewport texture before ImGui records Image() commands.
     // Recreating or releasing the SRV after DrawViewport leaves the DX11
@@ -724,9 +1041,9 @@ void EditorDraw() {
 
     const ImGuiIO& io = ImGui::GetIO();
     const float menu = ImGui::GetFrameHeight();
-    const float statusH = 32.0f;
-    const float leftW = 260.0f;
-    const float rightW = 360.0f;
+    const float statusH = 36.0f;
+    const float leftW = 272.0f;
+    const float rightW = 428.0f;
     const ImVec2 origin(0.0f, menu);
     const ImVec2 work = io.DisplaySize;
     const float bodyH = work.y - menu - statusH;
@@ -736,19 +1053,54 @@ void EditorDraw() {
     DrawInspector(ImVec2(origin.x + work.x - rightW, origin.y), ImVec2(rightW, bodyH));
     DrawStatusBar(ImVec2(origin.x, origin.y + bodyH), ImVec2(work.x, statusH));
 
-    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-        if (g_scenePathW.empty()) {
-            std::wstring path;
-            if (BrowseFile(true, L"Scene (*.rts)\0*.rts\0All Files\0*.*\0", L"rts", path)) {
-                SaveSceneTo(path);
-            }
+    ImGuiIO& ioKeys = ImGui::GetIO();
+    const bool typing = ioKeys.WantTextInput;
+    if (ioKeys.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+        if (ioKeys.KeyShift) {
+            SaveSceneAs();
         }
         else {
-            SaveSceneTo(g_scenePathW);
+            SaveCurrentScene();
         }
     }
+    if (!typing && ioKeys.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+        NewScene();
+    }
+    if (!typing && ioKeys.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+        OpenScene();
+    }
+    if (!typing && ioKeys.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_I, false)) {
+        ImportObjFromDialog();
+    }
+    if (!typing && ioKeys.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_E, false)) {
+        ExportPpm();
+    }
+    if (!typing && ioKeys.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+        DuplicateSelected();
+    }
+    if (!typing && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        DeleteSelected();
+    }
+    if (!typing && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+        FrameSelected();
+    }
+    if (!typing && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && g_selected >= 0) {
+        g_selected = -1;
+        MarkDirty();
+        g_status = "No object selected";
+    }
+
+    UpdateWindowTitle();
 }
 
 bool EditorWantsClose() {
     return g_wantClose;
+}
+
+bool EditorRequestClose() {
+    if (!ConfirmDiscardChanges()) {
+        return false;
+    }
+    g_wantClose = true;
+    return true;
 }

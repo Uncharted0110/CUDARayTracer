@@ -1,5 +1,7 @@
 #include "scene.h"
 
+#include "materials.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -235,6 +237,7 @@ void ResetDefaultScene(EditorScene& scene) {
     glass.reflective = 0.1f;
     glass.transparency = 1.0f;
     glass.refractive_index = 1.5f;
+    glass.material_preset = "Glass";
 
     scene.objects = { floor, leftWall, rightWall, middle, right, left, glass };
 }
@@ -305,6 +308,9 @@ bool SaveSceneFile(const EditorScene& scene, const std::string& path, std::strin
         file << "pattern_axes " << object.pattern_axes << "\n";
         file << "material " << object.ambient << " " << object.diffuse << " " << object.specular << " " << object.shininess << "\n";
         file << "optics " << object.reflective << " " << object.transparency << " " << object.refractive_index << "\n";
+        if (!object.material_preset.empty() && object.material_preset != "Custom") {
+            file << "preset " << object.material_preset << "\n";
+        }
         file << "cylinder " << object.minimum << " " << object.maximum << " " << (object.closed ? 1 : 0) << "\n";
         if (object.type == EditorShapeType::Mesh) {
             file << "mesh_source " << object.mesh_source << "\n";
@@ -417,6 +423,14 @@ bool LoadSceneFile(EditorScene& scene, const std::string& path, std::string& err
         }
         else if (key == "optics" && in_object) {
             stream >> current.reflective >> current.transparency >> current.refractive_index;
+        }
+        else if (key == "preset" && in_object) {
+            std::string rest;
+            std::getline(stream, rest);
+            if (!rest.empty() && rest[0] == ' ') {
+                rest.erase(rest.begin());
+            }
+            current.material_preset = rest;
         }
         else if (key == "cylinder" && in_object) {
             int closed = 0;

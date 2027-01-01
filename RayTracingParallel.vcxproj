@@ -115,6 +115,7 @@
   <ItemGroup>
     <ClCompile Include="src\editor.cpp" />
     <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\materials.cpp" />
     <ClCompile Include="src\obj_import.cpp" />
     <ClCompile Include="src\scene.cpp" />
     <ClCompile Include="third_party\imgui\imgui.cpp" />
@@ -138,8 +139,10 @@
     <ClInclude Include="cuda include\shape.cuh" />
     <ClInclude Include="renderer.cuh" />
     <ClInclude Include="src\editor.h" />
+    <ClInclude Include="src\materials.h" />
     <ClInclude Include="src\obj_import.h" />
     <ClInclude Include="src\scene.h" />
+    <ClInclude Include="src\materials_data.inc" />
     <ClInclude Include="third_party\imgui\imgui.h" />
     <ClInclude Include="third_party\imgui\imconfig.h" />
     <ClInclude Include="third_party\imgui\imgui_internal.h" />

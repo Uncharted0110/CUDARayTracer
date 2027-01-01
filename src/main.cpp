@@ -25,6 +25,74 @@ bool CreateRenderTarget();
 void CleanupRenderTarget();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+void ApplyEditorTheme() {
+    ImGui::StyleColorsDark();
+    ImGuiStyle& style = ImGui::GetStyle();
+    ImVec4* colors = style.Colors;
+
+    const ImVec4 accent(0.15f, 0.55f, 1.00f, 1.00f);
+    const ImVec4 accentHover(0.28f, 0.66f, 1.00f, 1.00f);
+    const ImVec4 accentActive(0.10f, 0.44f, 0.88f, 1.00f);
+    const ImVec4 bg(0.055f, 0.060f, 0.075f, 1.00f);
+    const ImVec4 panel(0.075f, 0.082f, 0.102f, 1.00f);
+    const ImVec4 raised(0.110f, 0.122f, 0.150f, 1.00f);
+    const ImVec4 raisedHover(0.145f, 0.165f, 0.205f, 1.00f);
+
+    colors[ImGuiCol_Text] = ImVec4(0.90f, 0.92f, 0.95f, 1.00f);
+    colors[ImGuiCol_TextDisabled] = ImVec4(0.48f, 0.52f, 0.58f, 1.00f);
+    colors[ImGuiCol_WindowBg] = panel;
+    colors[ImGuiCol_ChildBg] = ImVec4(0.065f, 0.070f, 0.088f, 1.00f);
+    colors[ImGuiCol_PopupBg] = ImVec4(0.080f, 0.088f, 0.110f, 0.98f);
+    colors[ImGuiCol_Border] = ImVec4(0.18f, 0.21f, 0.27f, 0.70f);
+    colors[ImGuiCol_BorderShadow] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+    colors[ImGuiCol_FrameBg] = raised;
+    colors[ImGuiCol_FrameBgHovered] = raisedHover;
+    colors[ImGuiCol_FrameBgActive] = ImVec4(0.16f, 0.28f, 0.42f, 1.00f);
+    colors[ImGuiCol_TitleBg] = bg;
+    colors[ImGuiCol_TitleBgActive] = ImVec4(0.08f, 0.10f, 0.14f, 1.00f);
+    colors[ImGuiCol_TitleBgCollapsed] = bg;
+    colors[ImGuiCol_MenuBarBg] = ImVec4(0.060f, 0.066f, 0.082f, 1.00f);
+    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.05f, 0.055f, 0.07f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.22f, 0.26f, 0.32f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.30f, 0.36f, 0.44f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrabActive] = accent;
+    colors[ImGuiCol_CheckMark] = accent;
+    colors[ImGuiCol_CheckboxSelectedBg] = ImVec4(0.12f, 0.28f, 0.46f, 1.00f);
+    colors[ImGuiCol_SliderGrab] = accent;
+    colors[ImGuiCol_SliderGrabActive] = accentHover;
+    colors[ImGuiCol_Button] = ImVec4(0.13f, 0.16f, 0.21f, 1.00f);
+    colors[ImGuiCol_ButtonHovered] = ImVec4(0.18f, 0.32f, 0.48f, 1.00f);
+    colors[ImGuiCol_ButtonActive] = accentActive;
+    colors[ImGuiCol_Header] = ImVec4(0.12f, 0.24f, 0.38f, 1.00f);
+    colors[ImGuiCol_HeaderHovered] = ImVec4(0.16f, 0.34f, 0.52f, 1.00f);
+    colors[ImGuiCol_HeaderActive] = accentActive;
+    colors[ImGuiCol_Separator] = ImVec4(0.20f, 0.24f, 0.30f, 1.00f);
+    colors[ImGuiCol_SeparatorHovered] = accentHover;
+    colors[ImGuiCol_SeparatorActive] = accent;
+    colors[ImGuiCol_ResizeGrip] = ImVec4(0.15f, 0.55f, 1.00f, 0.20f);
+    colors[ImGuiCol_ResizeGripHovered] = ImVec4(0.15f, 0.55f, 1.00f, 0.55f);
+    colors[ImGuiCol_ResizeGripActive] = accent;
+    colors[ImGuiCol_TextSelectedBg] = ImVec4(0.15f, 0.55f, 1.00f, 0.35f);
+    colors[ImGuiCol_NavCursor] = accent;
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.02f, 0.03f, 0.04f, 0.55f);
+
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 4.0f;
+    style.FrameRounding = 4.0f;
+    style.PopupRounding = 4.0f;
+    style.GrabRounding = 3.0f;
+    style.TabRounding = 4.0f;
+    style.WindowBorderSize = 0.0f;
+    style.FrameBorderSize = 0.0f;
+    style.WindowPadding = ImVec2(10.0f, 10.0f);
+    style.FramePadding = ImVec2(8.0f, 5.0f);
+    style.ItemSpacing = ImVec2(8.0f, 6.0f);
+    style.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
+    style.IndentSpacing = 16.0f;
+    style.ScrollbarSize = 12.0f;
+    style.GrabMinSize = 10.0f;
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
     const float main_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
@@ -54,7 +122,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
-    ImGui::StyleColorsDark();
+    ApplyEditorTheme();
     ImGuiStyle& style = ImGui::GetStyle();
     style.ScaleAllSizes(main_scale);
     style.FontScaleDpi = main_scale;
@@ -116,7 +184,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         EditorDraw();
 
         ImGui::Render();
-        const float clear_color[4] = { 0.08f, 0.08f, 0.10f, 1.0f };
+        const float clear_color[4] = { 0.055f, 0.060f, 0.075f, 1.0f };
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -202,6 +270,11 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     switch (msg) {
+    case WM_CLOSE:
+        if (!EditorRequestClose()) {
+            return 0;
+        }
+        break;
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED) {
             return 0;
