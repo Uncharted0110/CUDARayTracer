@@ -17,10 +17,10 @@ __device__ Entity Reflect(Entity in, Entity normal) {
 }
 
 __device__ Color Lighting(Material mat, const Shape& s, const PointLight& light,
-    const Entity& pointPos, const Entity& eye_v,
+    const Entity& hitPoint, const Entity& pointPos, const Entity& eye_v,
     const Entity& normal_v, bool in_shadow)
 {
-    Color color = mat.color;
+    Color color = PatternAtShape(s, hitPoint);
     Color ambient, diffuse, specular;
 
     Color effectiveColor = color * light.intensity;

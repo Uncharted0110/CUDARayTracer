@@ -8,12 +8,29 @@ struct Canvas {
     int width, height;
     Color* pixels; // device pointer
 
-    __host__ Canvas(int w, int h) : width(w), height(h) {
+    __host__ Canvas(int w, int h) : width(w), height(h), pixels(nullptr) {
+        cudaMallocManaged(&pixels, width * height * sizeof(Color));
+    }
+
+    __host__ void Resize(int w, int h) {
+        if (w == width && h == height && pixels != nullptr) {
+            return;
+        }
+        cudaDeviceSynchronize();
+        if (pixels) {
+            cudaFree(pixels);
+            pixels = nullptr;
+        }
+        width = w;
+        height = h;
         cudaMallocManaged(&pixels, width * height * sizeof(Color));
     }
 
     __host__ ~Canvas() {
-        cudaFree(pixels);
+        if (pixels) {
+            cudaFree(pixels);
+            pixels = nullptr;
+        }
     }
 
     __host__ __device__
