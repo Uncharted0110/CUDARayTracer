@@ -14,12 +14,18 @@ struct GPUCamera {
 	Matrix4x4 inverse;  // Add inverse for ray transformation
 };
 
-struct GPUWorld {
-	PointLight light;
+#define MAX_LIGHTS 16
+
+struct World {
+	Light* lights;
+	int numLights;
 	Shape* objects;
 	int numObjects;
 	int selectedIndex;
 	Color background;
+	Color ambient;
+	float ambient_strength;
+	float gamma;
 };
 
 __host__ __device__
@@ -41,20 +47,16 @@ inline Ray RayForPixel_device(GPUCamera cam, int x, int y) {
     return Ray(worldOrigin, direction);
 }
 
-// Check if a point is in shadow
 __device__
-inline bool IsShadowed(const GPUWorld& world, const Entity& point) {
-    // Vector from point to light source
-    Entity v = Subtract(world.light.position, point);
-    
-    // Magnitude of that vector and its direction
+inline bool IsShadowed(const World& world, const Entity& point, const Entity& lightPosition) {
+    Entity v = Subtract(lightPosition, point);
     float distance = Magnitude(v);
+    if (distance <= 1.0e-6f) {
+        return false;
+    }
     Entity direction = Normalize(v);
-    
-    // Create a ray from the point to the light source
     Ray shadowRay(point, direction);
-    
-    // Check if any object blocks the light
+
     for (int s = 0; s < world.numObjects; ++s) {
         if (world.objects[s].type == MESH) {
             if (MeshOccluded(world.objects[s], shadowRay, distance)) {
@@ -63,13 +65,11 @@ inline bool IsShadowed(const GPUWorld& world, const Entity& point) {
             continue;
         }
         Intersection h = IntersectShape(world.objects[s], shadowRay, s);
-        
-        // If we hit something between the point and the light, we're in shadow
-        if (h.t > 0.007f && h.t < distance) {  // 0.005f epsilon to avoid self-intersection
+        if (h.t > 0.007f && h.t < distance) {
             return true;
         }
     }
-    
+
     return false;
 }
 
@@ -105,7 +105,7 @@ inline void SortHits(Intersection* hits, int count) {
 }
 
 __device__
-inline int IntersectWorld(const GPUWorld& world, const Ray& ray, Intersection* hits, int maxHits) {
+inline int IntersectWorld(const World& world, const Ray& ray, Intersection* hits, int maxHits) {
     int count = 0;
     for (int s = 0; s < world.numObjects; ++s) {
         if (count >= maxHits) {
@@ -130,7 +130,7 @@ inline int FindHit(const Intersection* hits, int count) {
 
 // Port of Computation from TheRayTracerChallenge/Scene.cpp, including n1/n2.
 __device__
-inline Computation PrepareComputations(const GPUWorld& world, const Intersection& hit, const Ray& ray, const Intersection* hits, int hitCount) {
+inline Computation PrepareComputations(const World& world, const Intersection& hit, const Ray& ray, const Intersection* hits, int hitCount) {
     Computation comps;
     comps.t = hit.t;
     comps.objectIndex = hit.shapeIndex;
@@ -183,7 +183,7 @@ inline Computation PrepareComputations(const GPUWorld& world, const Intersection
     return comps;
 }
 
-__device__ Color Color_At(const GPUWorld& world, const Ray& ray, int remaining);
+__device__ Color Color_At(const World& world, const Ray& ray, int remaining);
 
 // Port of Schlick from TheRayTracerChallenge/Scene.cpp
 __device__
@@ -205,7 +205,7 @@ inline float Schlick(const Computation& comps) {
 
 // Port of ReflectedColor from TheRayTracerChallenge/Scene.cpp
 __device__
-inline Color ReflectedColor(const GPUWorld& world, const Computation& comps, int remaining) {
+inline Color ReflectedColor(const World& world, const Computation& comps, int remaining) {
     if (remaining <= 0 || world.objects[comps.objectIndex].mat.reflective == 0.0f) {
         return Color(0.0f, 0.0f, 0.0f);
     }
@@ -215,7 +215,7 @@ inline Color ReflectedColor(const GPUWorld& world, const Computation& comps, int
 
 // Port of RefractedColor from TheRayTracerChallenge/Scene.cpp
 __device__
-inline Color RefractedColor(const GPUWorld& world, const Computation& comps, int remaining) {
+inline Color RefractedColor(const World& world, const Computation& comps, int remaining) {
     const Material& material = world.objects[comps.objectIndex].mat;
     if (remaining <= 0 || material.transparency == 0.0f) {
         return Color(0.0f, 0.0f, 0.0f);
@@ -236,10 +236,26 @@ inline Color RefractedColor(const GPUWorld& world, const Computation& comps, int
 
 // Port of ShadeHit from TheRayTracerChallenge/Scene.cpp
 __device__
-inline Color ShadeHit(const GPUWorld& world, const Computation& comps, int remaining) {
+inline Color ShadeHit(const World& world, const Computation& comps, int remaining) {
     const Shape& object = world.objects[comps.objectIndex];
-    const bool shadowed = IsShadowed(world, comps.over_point);
-    Color surface = Lighting(object.mat, object, world.light, comps.point, comps.over_point, comps.eye_v, comps.normal_v, shadowed);
+    const Color surfaceColor = PatternAtShape(object, comps.point);
+    Color surface = surfaceColor * world.ambient * (world.ambient_strength * object.mat.ambient);
+
+    const int lightCount = world.lights ? world.numLights : 0;
+    for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+        Light light = world.lights[lightIndex];
+        float atten = DistanceFalloff(light.falloff, Magnitude(Subtract(light.position, comps.over_point)));
+        if (light.type == LIGHT_SPOT) {
+            atten *= SpotConeFactor(light, comps.over_point);
+        }
+        if (atten <= 0.0f || IsShadowed(world, comps.over_point, light.position)) {
+            continue;
+        }
+        surface = surface + ShadeLightSample(
+            object.mat, surfaceColor, comps.over_point, comps.eye_v, comps.normal_v,
+            light.position, light.intensity, atten);
+    }
+
     Color reflected = ReflectedColor(world, comps, remaining);
     Color refracted = RefractedColor(world, comps, remaining);
 
@@ -252,7 +268,7 @@ inline Color ShadeHit(const GPUWorld& world, const Computation& comps, int remai
 
 // Port of Color_At from TheRayTracerChallenge/Scene.cpp
 __device__
-Color Color_At(const GPUWorld& world, const Ray& ray, int remaining) {
+Color Color_At(const World& world, const Ray& ray, int remaining) {
     Intersection hits[MAX_WORLD_HITS];
     const int hitCount = IntersectWorld(world, ray, hits, MAX_WORLD_HITS);
     const int hitIndex = FindHit(hits, hitCount);
@@ -263,8 +279,20 @@ Color Color_At(const GPUWorld& world, const Ray& ray, int remaining) {
     return ShadeHit(world, comps, remaining);
 }
 
+__device__
+inline Color EncodeGamma(Color color, float gamma) {
+    color.clamp();
+    if (gamma > 0.01f && fabsf(gamma - 1.0f) > 0.001f) {
+        const float inv = 1.0f / gamma;
+        color.red = powf(color.red, inv);
+        color.green = powf(color.green, inv);
+        color.blue = powf(color.blue, inv);
+    }
+    return color;
+}
+
 __global__ 
-inline void RenderKernel(GPUWorld world, GPUCamera cam, Color* pixels, int* objectIds, float* depths) {
+inline void RenderKernel(World world, GPUCamera cam, Color* pixels, int* objectIds, float* depths) {
     int px = blockIdx.x * blockDim.x + threadIdx.x;
     int py = blockIdx.y * blockDim.y + threadIdx.y;
     if (px >= cam.hsize || py >= cam.vsize) return;
@@ -284,7 +312,7 @@ inline void RenderKernel(GPUWorld world, GPUCamera cam, Color* pixels, int* obje
         depth = hits[hitIndex].t;
     }
 
-    pixels[idx] = pixelColor;
+    pixels[idx] = EncodeGamma(pixelColor, world.gamma);
     if (objectIds) {
         objectIds[idx] = objectId;
     }

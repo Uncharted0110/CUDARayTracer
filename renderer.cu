@@ -18,6 +18,8 @@
 namespace {
 Canvas* g_canvas = nullptr;
 Shape* g_objects = nullptr;
+Light* g_lights = nullptr;
+int g_lightCapacity = 0;
 GpuTriangle* g_triangles = nullptr;
 BvhNode* g_bvhNodes = nullptr;
 int* g_triangleIndices = nullptr;
@@ -157,6 +159,50 @@ Shape ToGpuShape(const EditorObject& object) {
     shape.indexOffset = 0;
     shape.hasWorldBounds = false;
     return shape;
+}
+
+Light ToGpuLight(const EditorLight& source) {
+    Light light = {};
+    light.type = static_cast<int>(source.type);
+    light.position = CreatePoint(source.position[0], source.position[1], source.position[2]);
+    float direction[3] = { source.direction[0], source.direction[1], source.direction[2] };
+    const float dirMag = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+    if (dirMag > 1.0e-6f) {
+        direction[0] /= dirMag;
+        direction[1] /= dirMag;
+        direction[2] /= dirMag;
+    }
+    else {
+        direction[0] = 0.0f;
+        direction[1] = -1.0f;
+        direction[2] = 0.0f;
+    }
+    light.direction = CreateVector(direction[0], direction[1], direction[2]);
+    light.intensity = Color(source.intensity[0], source.intensity[1], source.intensity[2]);
+    light.falloff = source.falloff;
+    const float inner = DegToRad(std::max(0.0f, std::min(source.inner_angle, 89.0f)));
+    const float outer = DegToRad(std::max(source.inner_angle, std::min(source.outer_angle, 89.5f)));
+    light.inner_cos = std::cos(inner);
+    light.outer_cos = std::cos(outer);
+    return light;
+}
+
+bool EnsureLightCapacity(int count) {
+    if (count <= g_lightCapacity && g_lights != nullptr) {
+        return true;
+    }
+    if (g_lights) {
+        cudaFree(g_lights);
+        g_lights = nullptr;
+    }
+    g_lightCapacity = count > 0 ? count : 1;
+    const cudaError_t err = cudaMallocManaged(&g_lights, g_lightCapacity * sizeof(Light));
+    if (err != cudaSuccess) {
+        SetCudaError("cudaMallocManaged lights", err);
+        g_lightCapacity = 0;
+        return false;
+    }
+    return true;
 }
 
 void ExpandWorldPoint(Shape& shape, const Entity& point, bool& initialized) {
@@ -592,6 +638,11 @@ void RendererShutdown() {
         cudaFree(g_objects);
         g_objects = nullptr;
     }
+    if (g_lights) {
+        cudaFree(g_lights);
+        g_lights = nullptr;
+    }
+    g_lightCapacity = 0;
     if (g_triangles) {
         cudaFree(g_triangles);
         g_triangles = nullptr;
@@ -654,13 +705,24 @@ bool RendererRender(const EditorScene& scene, int width, int height, int selecte
 
     const GPUCamera camera = BuildCamera(scene, width, height);
 
-    GPUWorld world;
-    world.light.position = CreatePoint(scene.light_position[0], scene.light_position[1], scene.light_position[2]);
-    world.light.intensity = Color(scene.light_intensity[0], scene.light_intensity[1], scene.light_intensity[2]);
+    const int lightCount = std::min(static_cast<int>(scene.lights.size()), MAX_LIGHTS);
+    if (!EnsureLightCapacity(lightCount)) {
+        return false;
+    }
+    for (int i = 0; i < lightCount; ++i) {
+        g_lights[i] = ToGpuLight(scene.lights[i]);
+    }
+
+    World world;
+    world.lights = g_lights;
+    world.numLights = lightCount;
     world.objects = g_objects;
     world.numObjects = count;
     world.selectedIndex = selectedIndex;
     world.background = Color(scene.background[0], scene.background[1], scene.background[2]);
+    world.ambient = Color(scene.ambient[0], scene.ambient[1], scene.ambient[2]);
+    world.ambient_strength = scene.ambient_strength;
+    world.gamma = scene.gamma;
 
     dim3 threads(16, 16);
     dim3 blocks((width + 15) / 16, (height + 15) / 16);

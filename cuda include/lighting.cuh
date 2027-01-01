@@ -7,49 +7,84 @@
 
 #define BLACK Color(0.0f, 0.0f, 0.0f)
 
-struct PointLight {
-	Entity position;
-	Color intensity;
+enum LightType {
+    LIGHT_POINT = 0,
+    LIGHT_SPOT = 1
+};
+
+struct Light {
+    int type;
+    Entity position;
+    Entity direction;
+    Color intensity;
+    float falloff;
+    float inner_cos;
+    float outer_cos;
 };
 
 __device__ Entity Reflect(Entity in, Entity normal) {
-	return Subtract(in, Multiply(normal, 2.0f * DotProduct(in, normal)));
+    return Subtract(in, Multiply(normal, 2.0f * DotProduct(in, normal)));
 }
 
-__device__ Color Lighting(Material mat, const Shape& s, const PointLight& light,
-    const Entity& hitPoint, const Entity& pointPos, const Entity& eye_v,
-    const Entity& normal_v, bool in_shadow)
+__device__ inline float Saturate(float value) {
+    return fminf(fmaxf(value, 0.0f), 1.0f);
+}
+
+__device__ inline float DistanceFalloff(float falloff, float distance) {
+    if (falloff <= 0.0f) {
+        return 1.0f;
+    }
+    return 1.0f / (1.0f + falloff * distance * distance);
+}
+
+__device__ inline float SpotConeFactor(const Light& light, const Entity& pointPos) {
+    Entity toPoint = Subtract(pointPos, light.position);
+    if (Magnitude(toPoint) <= 1.0e-6f) {
+        return 1.0f;
+    }
+    toPoint = Normalize(toPoint);
+    const float cosine = DotProduct(toPoint, Normalize(light.direction));
+    if (cosine <= light.outer_cos) {
+        return 0.0f;
+    }
+    if (cosine >= light.inner_cos) {
+        return 1.0f;
+    }
+    const float t = (cosine - light.outer_cos) / fmaxf(light.inner_cos - light.outer_cos, 1.0e-5f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+__device__ Color ShadeLightSample(
+    const Material& mat,
+    const Color& surfaceColor,
+    const Entity& pointPos,
+    const Entity& eye_v,
+    const Entity& normal_v,
+    const Entity& lightPos,
+    const Color& intensity,
+    float attenuation)
 {
-    Color color = PatternAtShape(s, hitPoint);
-    Color ambient, diffuse, specular;
+    Entity toLight = Subtract(lightPos, pointPos);
+    const float distance = Magnitude(toLight);
+    if (distance <= 1.0e-6f || attenuation <= 0.0f) {
+        return BLACK;
+    }
 
-    Color effectiveColor = color * light.intensity;
-    Entity light_v = Normalize(Subtract(light.position, pointPos));
-
-    ambient = effectiveColor * mat.ambient;
-
-    if (in_shadow)
-        return ambient;
-
-    float lightv_dot_normalv = DotProduct(light_v, normal_v);
-
+    const Entity light_v = Multiply(toLight, 1.0f / distance);
+    const float lightv_dot_normalv = DotProduct(light_v, normal_v);
     if (lightv_dot_normalv < 0.0f) {
-        diffuse = BLACK;
-        specular = BLACK;
-    }
-    else {
-        diffuse = effectiveColor * mat.diffuse * lightv_dot_normalv;
-
-        Entity reflect_v = Reflect(Negate(light_v), normal_v);
-        float reflectv_dot_eyev = DotProduct(reflect_v, eye_v);
-
-        if (reflectv_dot_eyev <= 0.0f)
-            specular = BLACK;
-        else {
-            float factor = powf(reflectv_dot_eyev, mat.shininess);
-            specular = light.intensity * mat.specular * factor;
-        }
+        return BLACK;
     }
 
-    return ambient + diffuse + specular;
+    const Color effective = surfaceColor * intensity * attenuation;
+    Color diffuse = effective * mat.diffuse * lightv_dot_normalv;
+    Color specular = BLACK;
+
+    const Entity reflect_v = Reflect(Negate(light_v), normal_v);
+    const float reflectv_dot_eyev = DotProduct(reflect_v, eye_v);
+    if (reflectv_dot_eyev > 0.0f) {
+        const float factor = powf(reflectv_dot_eyev, mat.shininess);
+        specular = intensity * (mat.specular * factor * attenuation);
+    }
+    return diffuse + specular;
 }

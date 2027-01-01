@@ -28,6 +28,11 @@ enum class EditorPatternType {
     Test = 7
 };
 
+enum class EditorLightType {
+    Point = 0,
+    Spot = 1
+};
+
 struct EditorObject {
     std::string name;
     EditorShapeType type = EditorShapeType::Sphere;
@@ -57,6 +62,17 @@ struct EditorObject {
     std::vector<MeshTriangle> triangles;
 };
 
+struct EditorLight {
+    std::string name;
+    EditorLightType type = EditorLightType::Point;
+    float position[3] = { -10.0f, 10.0f, -10.0f };
+    float direction[3] = { 0.0f, -1.0f, 0.0f };
+    float intensity[3] = { 1.0f, 1.0f, 1.0f };
+    float falloff = 0.0f;
+    float inner_angle = 20.0f;
+    float outer_angle = 35.0f;
+};
+
 struct OrbitCamera {
     float target[3] = { 0.0f, 1.0f, 0.0f };
     float yaw = 3.14159265359f;
@@ -67,9 +83,11 @@ struct OrbitCamera {
 
 struct EditorScene {
     std::vector<EditorObject> objects;
+    std::vector<EditorLight> lights;
     OrbitCamera camera;
-    float light_position[3] = { -10.0f, 10.0f, -10.0f };
-    float light_intensity[3] = { 1.0f, 1.0f, 1.0f };
+    float ambient[3] = { 1.0f, 1.0f, 1.0f };
+    float ambient_strength = 1.0f;
+    float gamma = 2.2f;
     float background[3] = { 0.1f, 0.1f, 0.2f };
     int width = 512;
     int height = 512;
@@ -78,8 +96,10 @@ struct EditorScene {
 void ResetDefaultScene(EditorScene& scene);
 void ResetEmptyScene(EditorScene& scene);
 EditorObject MakeDefaultObject(EditorShapeType type, int index);
+EditorLight MakeDefaultLight(EditorLightType type, int index);
 const char* ShapeTypeName(EditorShapeType type);
 const char* PatternTypeName(EditorPatternType type);
+const char* LightTypeName(EditorLightType type);
 
 void CameraEye(const OrbitCamera& camera, float out_eye[3]);
 void CameraBasis(const OrbitCamera& camera, float out_right[3], float out_up[3], float out_forward[3]);

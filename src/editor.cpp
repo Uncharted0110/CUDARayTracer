@@ -33,6 +33,7 @@ std::vector<unsigned char> g_rgba;
 
 EditorScene g_scene;
 int g_selected = 0;
+int g_selectedLight = -1;
 bool g_dirty = true;
 bool g_unsaved = false;
 bool g_wantClose = false;
@@ -157,7 +158,8 @@ bool RenderScene(bool interactive) {
     const int width = PreviewSize(g_scene.width, interactive);
     const int height = PreviewSize(g_scene.height, interactive);
     const auto start = std::chrono::steady_clock::now();
-    if (!RendererRender(g_scene, width, height, g_selected)) {
+    const int outlineIndex = g_selectedLight >= 0 ? -1 : g_selected;
+    if (!RendererRender(g_scene, width, height, outlineIndex)) {
         g_status = RendererLastError();
         return false;
     }
@@ -343,12 +345,45 @@ bool ImportObjFromDialog() {
         g_scene.objects.push_back(object);
     }
     g_selected = firstIndex;
+    g_selectedLight = -1;
     MarkUnsaved();
     g_status = "Imported " + stem + " (" + std::to_string(groups.size()) + " mesh group" + (groups.size() == 1 ? "" : "s") + ")";
     return true;
 }
 
+bool HasObjectSelection() {
+    return g_selected >= 0 && g_selected < static_cast<int>(g_scene.objects.size());
+}
+
+bool HasLightSelection() {
+    return g_selectedLight >= 0 && g_selectedLight < static_cast<int>(g_scene.lights.size());
+}
+
+bool HasSelection() {
+    return HasObjectSelection() || HasLightSelection();
+}
+
+void SelectObject(int index) {
+    g_selected = index;
+    g_selectedLight = -1;
+}
+
+void SelectLight(int index) {
+    g_selectedLight = index;
+    g_selected = -1;
+}
+
+void ClearSelection() {
+    g_selected = -1;
+    g_selectedLight = -1;
+}
+
 void ClampSelection() {
+    if (HasLightSelection()) {
+        g_selected = -1;
+        return;
+    }
+    g_selectedLight = -1;
     if (g_scene.objects.empty()) {
         g_selected = -1;
         return;
@@ -392,7 +427,7 @@ void NewScene() {
         return;
     }
     ResetEmptyScene(g_scene);
-    g_selected = 0;
+    SelectObject(0);
     g_scenePath.clear();
     g_scenePathW.clear();
     g_unsaved = false;
@@ -412,7 +447,15 @@ void OpenScene() {
     if (LoadSceneFile(g_scene, WideToUtf8(path), error)) {
         g_scenePathW = path;
         g_scenePath = WideToUtf8(path);
-        g_selected = g_scene.objects.empty() ? -1 : 0;
+        if (!g_scene.objects.empty()) {
+            SelectObject(0);
+        }
+        else if (!g_scene.lights.empty()) {
+            SelectLight(0);
+        }
+        else {
+            ClearSelection();
+        }
         g_unsaved = false;
         MarkDirty();
         g_status = "Scene loaded";
@@ -434,7 +477,7 @@ void ResetSampleScene() {
         return;
     }
     ResetDefaultScene(g_scene);
-    g_selected = 3;
+    SelectObject(3);
     g_scenePath.clear();
     g_scenePathW.clear();
     g_unsaved = false;
@@ -451,23 +494,56 @@ void ExportPpm() {
 
 void AddObject(EditorShapeType type) {
     g_scene.objects.push_back(MakeDefaultObject(type, static_cast<int>(g_scene.objects.size()) + 1));
-    g_selected = static_cast<int>(g_scene.objects.size()) - 1;
+    SelectObject(static_cast<int>(g_scene.objects.size()) - 1);
+    MarkUnsaved();
+}
+
+void AddLight(EditorLightType type) {
+    if (static_cast<int>(g_scene.lights.size()) >= 16) {
+        g_status = "Light limit reached";
+        return;
+    }
+    g_scene.lights.push_back(MakeDefaultLight(type, static_cast<int>(g_scene.lights.size()) + 1));
+    SelectLight(static_cast<int>(g_scene.lights.size()) - 1);
     MarkUnsaved();
 }
 
 void DuplicateSelected() {
-    if (g_selected < 0 || g_selected >= static_cast<int>(g_scene.objects.size())) {
+    if (HasLightSelection()) {
+        if (static_cast<int>(g_scene.lights.size()) >= 16) {
+            g_status = "Light limit reached";
+            return;
+        }
+        EditorLight copy = g_scene.lights[g_selectedLight];
+        copy.name += " Copy";
+        g_scene.lights.push_back(copy);
+        SelectLight(static_cast<int>(g_scene.lights.size()) - 1);
+        MarkUnsaved();
+        return;
+    }
+    if (!HasObjectSelection()) {
         return;
     }
     EditorObject copy = g_scene.objects[g_selected];
     copy.name += " Copy";
     g_scene.objects.push_back(copy);
-    g_selected = static_cast<int>(g_scene.objects.size()) - 1;
+    SelectObject(static_cast<int>(g_scene.objects.size()) - 1);
     MarkUnsaved();
 }
 
 void DeleteSelected() {
-    if (g_selected < 0 || g_selected >= static_cast<int>(g_scene.objects.size())) {
+    if (HasLightSelection()) {
+        g_scene.lights.erase(g_scene.lights.begin() + g_selectedLight);
+        if (g_scene.lights.empty()) {
+            ClearSelection();
+        }
+        else {
+            SelectLight(std::min(g_selectedLight, static_cast<int>(g_scene.lights.size()) - 1));
+        }
+        MarkUnsaved();
+        return;
+    }
+    if (!HasObjectSelection()) {
         return;
     }
     g_scene.objects.erase(g_scene.objects.begin() + g_selected);
@@ -476,7 +552,16 @@ void DeleteSelected() {
 }
 
 void FrameSelected() {
-    if (g_selected < 0 || g_selected >= static_cast<int>(g_scene.objects.size())) {
+    if (HasLightSelection()) {
+        const EditorLight& light = g_scene.lights[g_selectedLight];
+        g_scene.camera.target[0] = light.position[0];
+        g_scene.camera.target[1] = light.position[1];
+        g_scene.camera.target[2] = light.position[2];
+        MarkUnsaved();
+        g_status = "Framed " + light.name;
+        return;
+    }
+    if (!HasObjectSelection()) {
         return;
     }
     const EditorObject& object = g_scene.objects[g_selected];
@@ -520,13 +605,13 @@ void DrawMenuBar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, g_selected >= 0)) {
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, HasSelection())) {
             DuplicateSelected();
         }
-        if (ImGui::MenuItem("Delete", "Del", false, g_selected >= 0)) {
+        if (ImGui::MenuItem("Delete", "Del", false, HasSelection())) {
             DeleteSelected();
         }
-        if (ImGui::MenuItem("Frame Selected", "F", false, g_selected >= 0)) {
+        if (ImGui::MenuItem("Frame Selected", "F", false, HasSelection())) {
             FrameSelected();
         }
         ImGui::EndMenu();
@@ -558,8 +643,15 @@ void DrawHierarchy(const ImVec2& pos, const ImVec2& size) {
     if (ImGui::Button("Import OBJ", ImVec2(-1.0f, 0.0f))) {
         ImportObjFromDialog();
     }
+    if (ImGui::Button("Point", ImVec2(half, 0.0f))) {
+        AddLight(EditorLightType::Point);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Spot", ImVec2(half, 0.0f))) {
+        AddLight(EditorLightType::Spot);
+    }
 
-    ImGui::BeginDisabled(g_selected < 0);
+    ImGui::BeginDisabled(!HasSelection());
     if (ImGui::Button("Duplicate", ImVec2(half, 0.0f))) {
         DuplicateSelected();
     }
@@ -576,8 +668,8 @@ void DrawHierarchy(const ImVec2& pos, const ImVec2& size) {
         ImGui::PushID(i);
         const ImVec2 rowMin = ImGui::GetCursorScreenPos();
         const std::string label = "      " + object.name + "   " + ShapeTypeName(object.type);
-        if (ImGui::Selectable(label.c_str(), g_selected == i)) {
-            g_selected = i;
+        if (ImGui::Selectable(label.c_str(), g_selectedLight < 0 && g_selected == i)) {
+            SelectObject(i);
             MarkDirty();
         }
         const ImU32 swatch = IM_COL32(
@@ -592,6 +684,31 @@ void DrawHierarchy(const ImVec2& pos, const ImVec2& size) {
             2.0f);
         ImGui::PopID();
     }
+    if (!g_scene.lights.empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("Lights");
+        for (int i = 0; i < static_cast<int>(g_scene.lights.size()); ++i) {
+            const EditorLight& light = g_scene.lights[i];
+            ImGui::PushID(1000 + i);
+            const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+            const std::string label = "      " + light.name + "   " + LightTypeName(light.type);
+            if (ImGui::Selectable(label.c_str(), g_selectedLight == i)) {
+                SelectLight(i);
+                MarkDirty();
+            }
+            const ImU32 swatch = IM_COL32(
+                static_cast<int>(std::min(light.intensity[0], 1.0f) * 255.0f + 0.5f),
+                static_cast<int>(std::min(light.intensity[1], 1.0f) * 255.0f + 0.5f),
+                static_cast<int>(std::min(light.intensity[2], 1.0f) * 255.0f + 0.5f),
+                255);
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                ImVec2(rowMin.x + 6.0f, rowMin.y + 4.0f),
+                ImVec2(rowMin.x + 18.0f, rowMin.y + 16.0f),
+                swatch,
+                2.0f);
+            ImGui::PopID();
+        }
+    }
     ImGui::EndChild();
     ImGui::End();
 }
@@ -603,7 +720,36 @@ void DrawInspector(const ImVec2& pos, const ImVec2& size) {
 
     ClampSelection();
     ImGui::PushID("object");
-    if (g_selected >= 0) {
+    if (HasLightSelection()) {
+        EditorLight& light = g_scene.lights[g_selectedLight];
+        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (ImGui::CollapsingHeader("Light")) {
+            char nameBuf[128];
+            std::snprintf(nameBuf, sizeof(nameBuf), "%s", light.name.c_str());
+            if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf))) {
+                light.name = nameBuf;
+                MarkUnsaved();
+            }
+            int type = static_cast<int>(light.type);
+            const char* types[] = { "Point", "Spot" };
+            if (ImGui::Combo("Type", &type, types, 2)) {
+                light.type = static_cast<EditorLightType>(type);
+                MarkUnsaved();
+            }
+            if (ImGui::DragFloat3("Position", light.position, 0.1f)) MarkUnsaved();
+            if (ImGui::ColorEdit3("Intensity", light.intensity)) MarkUnsaved();
+            if (ImGui::SliderFloat("Falloff", &light.falloff, 0.0f, 0.25f)) MarkUnsaved();
+            if (light.type == EditorLightType::Spot) {
+                if (ImGui::DragFloat3("Direction", light.direction, 0.05f)) MarkUnsaved();
+                if (ImGui::SliderFloat("Inner Cone", &light.inner_angle, 1.0f, 80.0f)) MarkUnsaved();
+                if (ImGui::SliderFloat("Outer Cone", &light.outer_angle, 1.0f, 89.0f)) MarkUnsaved();
+                if (light.outer_angle < light.inner_angle) {
+                    light.outer_angle = light.inner_angle;
+                }
+            }
+        }
+    }
+    else if (HasObjectSelection()) {
         EditorObject& object = g_scene.objects[g_selected];
         ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         if (ImGui::CollapsingHeader("Object")) {
@@ -781,7 +927,7 @@ void DrawInspector(const ImVec2& pos, const ImVec2& size) {
         }
     }
     else {
-        ImGui::TextDisabled("No object selected.");
+        ImGui::TextDisabled("No object or light selected.");
     }
     ImGui::PopID();
 
@@ -793,10 +939,11 @@ void DrawInspector(const ImVec2& pos, const ImVec2& size) {
     }
     ImGui::PopID();
 
-    ImGui::PushID("light");
-    if (ImGui::CollapsingHeader("Light")) {
-        if (ImGui::DragFloat3("Position", g_scene.light_position, 0.1f)) MarkUnsaved();
-        if (ImGui::ColorEdit3("Intensity", g_scene.light_intensity)) MarkUnsaved();
+    ImGui::PushID("lighting");
+    if (ImGui::CollapsingHeader("Lighting")) {
+        if (ImGui::ColorEdit3("Ambient", g_scene.ambient)) MarkUnsaved();
+        if (ImGui::SliderFloat("Ambient Strength", &g_scene.ambient_strength, 0.0f, 2.0f)) MarkUnsaved();
+        if (ImGui::SliderFloat("Gamma", &g_scene.gamma, 1.0f, 3.0f)) MarkUnsaved();
     }
     ImGui::PopID();
 
@@ -829,11 +976,13 @@ void PickViewportObject(const ImVec2& imageMin, const ImVec2& imageMax) {
     pixelX = std::max(0, std::min(pixelX, g_texWidth - 1));
     pixelY = std::max(0, std::min(pixelY, g_texHeight - 1));
 
-    g_selected = RendererPick(g_scene, g_texWidth, g_texHeight, pixelX, pixelY);
-    if (g_selected >= 0) {
+    const int picked = RendererPick(g_scene, g_texWidth, g_texHeight, pixelX, pixelY);
+    if (picked >= 0) {
+        SelectObject(picked);
         g_status = "Selected " + g_scene.objects[g_selected].name;
     }
     else {
+        ClearSelection();
         g_status = "No object selected";
     }
     MarkDirty();
@@ -951,10 +1100,18 @@ void DrawStatusBar(const ImVec2& pos, const ImVec2& size) {
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
     ImGui::Begin("Status", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar);
-    const char* selectedName = (g_selected >= 0 && g_selected < static_cast<int>(g_scene.objects.size()))
-        ? g_scene.objects[g_selected].name.c_str()
-        : "None";
+    const char* selectedName = "None";
+    if (HasLightSelection()) {
+        selectedName = g_scene.lights[g_selectedLight].name.c_str();
+    }
+    else if (HasObjectSelection()) {
+        selectedName = g_scene.objects[g_selected].name.c_str();
+    }
     ImGui::Text("Objects  %d", static_cast<int>(g_scene.objects.size()));
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::Text("Lights  %d", static_cast<int>(g_scene.lights.size()));
     ImGui::SameLine();
     ImGui::TextDisabled("|");
     ImGui::SameLine();
@@ -989,7 +1146,7 @@ bool EditorInit(ID3D11Device* device, ID3D11DeviceContext* context, HWND hwnd) {
     g_context = context;
     g_hwnd = hwnd;
     ResetDefaultScene(g_scene);
-    g_selected = 3;
+    SelectObject(3);
     g_unsaved = false;
     if (!RendererInit()) {
         MessageBoxA(hwnd, RendererLastError(), "CUDA init failed", MB_ICONERROR);
@@ -1084,10 +1241,10 @@ void EditorDraw() {
     if (!typing && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
         FrameSelected();
     }
-    if (!typing && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && g_selected >= 0) {
-        g_selected = -1;
+    if (!typing && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && HasSelection()) {
+        ClearSelection();
         MarkDirty();
-        g_status = "No object selected";
+        g_status = "Nothing selected";
     }
 
     UpdateWindowTitle();

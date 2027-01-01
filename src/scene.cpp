@@ -67,6 +67,28 @@ EditorPatternType ParsePattern(const std::string& token) {
     if (token == "TEST") return EditorPatternType::Test;
     return EditorPatternType::None;
 }
+
+const char* LightToken(EditorLightType type) {
+    switch (type) {
+    case EditorLightType::Spot: return "SPOT";
+    case EditorLightType::Point:
+    default: return "POINT";
+    }
+}
+
+EditorLightType ParseLightType(const std::string& token) {
+    if (token == "SPOT") return EditorLightType::Spot;
+    return EditorLightType::Point;
+}
+
+std::string ReadRest(std::istringstream& stream) {
+    std::string rest;
+    std::getline(stream, rest);
+    if (!rest.empty() && rest[0] == ' ') {
+        rest.erase(rest.begin());
+    }
+    return rest;
+}
 }
 
 const char* ShapeTypeName(EditorShapeType type) {
@@ -94,6 +116,14 @@ const char* PatternTypeName(EditorPatternType type) {
     }
 }
 
+const char* LightTypeName(EditorLightType type) {
+    switch (type) {
+    case EditorLightType::Spot: return "Spot";
+    case EditorLightType::Point:
+    default: return "Point";
+    }
+}
+
 EditorObject MakeDefaultObject(EditorShapeType type, int index) {
     EditorObject object;
     object.type = type;
@@ -115,11 +145,36 @@ EditorObject MakeDefaultObject(EditorShapeType type, int index) {
     return object;
 }
 
+EditorLight MakeDefaultLight(EditorLightType type, int index) {
+    EditorLight light;
+    light.type = type;
+    light.name = std::string(LightTypeName(type)) + " Light " + std::to_string(index);
+    if (type == EditorLightType::Point) {
+        light.position[0] = -10.0f;
+        light.position[1] = 10.0f;
+        light.position[2] = -10.0f;
+    }
+    else if (type == EditorLightType::Spot) {
+        light.position[0] = 0.0f;
+        light.position[1] = 8.0f;
+        light.position[2] = 4.0f;
+        light.direction[0] = 0.0f;
+        light.direction[1] = -1.0f;
+        light.direction[2] = -0.35f;
+        Normalize3(light.direction);
+        light.inner_angle = 18.0f;
+        light.outer_angle = 32.0f;
+        light.falloff = 0.02f;
+    }
+    return light;
+}
+
 void ResetEmptyScene(EditorScene& scene) {
     scene = EditorScene{};
     EditorObject floor = MakeDefaultObject(EditorShapeType::Plane, 1);
     floor.name = "Floor";
     scene.objects.push_back(floor);
+    scene.lights.push_back(MakeDefaultLight(EditorLightType::Point, 1));
 }
 
 void ResetDefaultScene(EditorScene& scene) {
@@ -240,6 +295,8 @@ void ResetDefaultScene(EditorScene& scene) {
     glass.material_preset = "Glass";
 
     scene.objects = { floor, leftWall, rightWall, middle, right, left, glass };
+    scene.lights.push_back(MakeDefaultLight(EditorLightType::Point, 1));
+    scene.lights[0].name = "Key Light";
 }
 
 void CameraEye(const OrbitCamera& camera, float out_eye[3]) {
@@ -286,9 +343,21 @@ bool SaveSceneFile(const EditorScene& scene, const std::string& path, std::strin
          << scene.camera.target[0] << " " << scene.camera.target[1] << " " << scene.camera.target[2] << " "
          << scene.camera.yaw << " " << scene.camera.pitch << " " << scene.camera.distance << " "
          << scene.camera.fov_degrees << "\n";
-    file << "light "
-         << scene.light_position[0] << " " << scene.light_position[1] << " " << scene.light_position[2] << " "
-         << scene.light_intensity[0] << " " << scene.light_intensity[1] << " " << scene.light_intensity[2] << "\n";
+    file << "ambient " << scene.ambient[0] << " " << scene.ambient[1] << " " << scene.ambient[2] << "\n";
+    file << "ambient_strength " << scene.ambient_strength << "\n";
+    file << "gamma " << scene.gamma << "\n";
+    file << "light_count " << scene.lights.size() << "\n";
+    for (const EditorLight& light : scene.lights) {
+        file << "light_begin\n";
+        file << "name " << light.name << "\n";
+        file << "light_type " << LightToken(light.type) << "\n";
+        file << "position " << light.position[0] << " " << light.position[1] << " " << light.position[2] << "\n";
+        file << "direction " << light.direction[0] << " " << light.direction[1] << " " << light.direction[2] << "\n";
+        file << "intensity " << light.intensity[0] << " " << light.intensity[1] << " " << light.intensity[2] << "\n";
+        file << "falloff " << light.falloff << "\n";
+        file << "cone " << light.inner_angle << " " << light.outer_angle << "\n";
+        file << "light_end\n";
+    }
     file << "object_count " << scene.objects.size() << "\n";
 
     for (const EditorObject& object : scene.objects) {
@@ -336,10 +405,14 @@ bool LoadSceneFile(EditorScene& scene, const std::string& path, std::string& err
 
     EditorScene loaded;
     loaded.objects.clear();
+    loaded.lights.clear();
     std::string line;
     EditorObject current;
+    EditorLight currentLight;
     bool in_object = false;
+    bool in_light = false;
     bool saw_header = false;
+    bool saw_legacy_light = false;
 
     while (std::getline(file, line)) {
         if (line.empty()) {
@@ -362,9 +435,55 @@ bool LoadSceneFile(EditorScene& scene, const std::string& path, std::string& err
                    >> loaded.camera.yaw >> loaded.camera.pitch >> loaded.camera.distance
                    >> loaded.camera.fov_degrees;
         }
+        else if (key == "ambient") {
+            stream >> loaded.ambient[0] >> loaded.ambient[1] >> loaded.ambient[2];
+        }
+        else if (key == "ambient_strength") {
+            stream >> loaded.ambient_strength;
+        }
+        else if (key == "gamma") {
+            stream >> loaded.gamma;
+        }
         else if (key == "light") {
-            stream >> loaded.light_position[0] >> loaded.light_position[1] >> loaded.light_position[2]
-                   >> loaded.light_intensity[0] >> loaded.light_intensity[1] >> loaded.light_intensity[2];
+            EditorLight legacy = MakeDefaultLight(EditorLightType::Point, static_cast<int>(loaded.lights.size()) + 1);
+            stream >> legacy.position[0] >> legacy.position[1] >> legacy.position[2]
+                   >> legacy.intensity[0] >> legacy.intensity[1] >> legacy.intensity[2];
+            loaded.lights.push_back(legacy);
+            saw_legacy_light = true;
+        }
+        else if (key == "light_begin") {
+            currentLight = MakeDefaultLight(EditorLightType::Point, static_cast<int>(loaded.lights.size()) + 1);
+            in_light = true;
+        }
+        else if (key == "name" && in_light) {
+            currentLight.name = ReadRest(stream);
+            if (currentLight.name.empty()) {
+                currentLight.name = "Light";
+            }
+        }
+        else if (key == "light_type" && in_light) {
+            std::string token;
+            stream >> token;
+            currentLight.type = ParseLightType(token);
+        }
+        else if (key == "position" && in_light) {
+            stream >> currentLight.position[0] >> currentLight.position[1] >> currentLight.position[2];
+        }
+        else if (key == "direction" && in_light) {
+            stream >> currentLight.direction[0] >> currentLight.direction[1] >> currentLight.direction[2];
+        }
+        else if (key == "intensity" && in_light) {
+            stream >> currentLight.intensity[0] >> currentLight.intensity[1] >> currentLight.intensity[2];
+        }
+        else if (key == "falloff" && in_light) {
+            stream >> currentLight.falloff;
+        }
+        else if (key == "cone" && in_light) {
+            stream >> currentLight.inner_angle >> currentLight.outer_angle;
+        }
+        else if (key == "light_end" && in_light) {
+            loaded.lights.push_back(currentLight);
+            in_light = false;
         }
         else if (key == "object") {
             current = EditorObject{};
@@ -465,6 +584,11 @@ bool LoadSceneFile(EditorScene& scene, const std::string& path, std::string& err
 
     loaded.width = std::max(64, std::min(loaded.width, 1920));
     loaded.height = std::max(64, std::min(loaded.height, 1080));
+    loaded.gamma = std::max(0.1f, std::min(loaded.gamma, 4.0f));
+    loaded.ambient_strength = std::max(0.0f, loaded.ambient_strength);
+    if (loaded.lights.empty() && !saw_legacy_light) {
+        loaded.lights.push_back(MakeDefaultLight(EditorLightType::Point, 1));
+    }
     scene = loaded;
     return true;
 }
